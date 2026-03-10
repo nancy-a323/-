@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>电容器充电动画 (电源标签 E)</title>
+<style>
+    body {
+        font-family: sans-serif;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        margin: 20px;
+        background-color: #f0f0f0;
+    }
+    #simulation-container {
+        display: flex;
+        align-items: flex-start;
+        gap: 30px;
+        margin-bottom: 20px;
+        flex-wrap: wrap; /* Allow wrapping on smaller screens */
+        justify-content: center;
+    }
+    #circuit-canvas {
+        border: 1px solid black;
+        background-color: white;
+    }
+    #graph-canvas {
+        border: 1px solid black;
+        background-color: white;
+    }
+    #controls {
+        margin-top: 10px;
+        display: flex;
+        gap: 10px;
+    }
+    button {
+        padding: 8px 15px;
+        font-size: 16px;
+        cursor: pointer;
+    }
+    #info {
+        margin-top: 15px;
+        font-size: 14px;
+        color: #333;
+        text-align: center;
+    }
+    .label {
+        font-size: 12px;
+        fill: black;
+        text-anchor: middle;
+    }
+     .charge-label {
+        font-size: 18px;
+        font-weight: bold;
+    }
+</style>
+</head>
+<body>
+
+<h1>电容器充电过程模拟 (电源标签 E)</h1>
+
+<div id="simulation-container">
+    <canvas id="circuit-canvas" width="450" height="300"></canvas>
+    <canvas id="graph-canvas" width="300" height="300"></canvas>
+</div>
+
+<div id="controls">
+    <button id="start-button">开始</button>
+    <button id="pause-button" disabled>暂停</button>
+    <button id="reset-button">重置</button>
+</div>
+
+<div id="info">
+    <p>电路参数: 电源电动势 E = 10V, 电阻 R = 100Ω, 电容 C = 5mF (0.005F)</p>
+    <p>时间常数 τ = RC = 0.5s</p>
+    <p>当前时间: <span id="time-display">0.00</span> s | 电容器电荷量: <span id="charge-display">0.00</span> C | 电流: <span id="current-display">0.00</span> A</p>
+     <p>蓝色小点代表电子流动方向 (从电源负极流出)，红色箭头代表传统电流方向 (从电源正极流出)。</p>
+</div>
+
+<script>
+    // --- 参数设置 ---
+    const E = 10; // 电源电动势 (V) - Changed V to E
+    const R = 100; // 电阻 (Ω)
+    const C = 0.005; // 电容 (F)
+    const tau = R * C; // 时间常数 (s)
+    const Q_max = C * E; // 最大电荷量 (C) - Changed V to E
+    const I_max = E / R; // 最大电流 (A) - Changed V to E
+
+    // --- Canvas 设置 ---
+    const circuitCanvas = document.getElementById('circuit-canvas');
+    const circuitCtx = circuitCanvas.getContext('2d');
+    const graphCanvas = document.getElementById('graph-canvas');
+    const graphCtx = graphCanvas.getContext('2d');
+
+    // --- 控件 ---
+    const startButton = document.getElementById('start-button');
+    const pauseButton = document.getElementById('pause-button');
+    const resetButton = document.getElementById('reset-button');
+    const timeDisplay = document.getElementById('time-display');
+    const chargeDisplay = document.getElementById('charge-display');
+    const currentDisplay = document.getElementById('current-display');
+
+    // --- 状态变量 ---
+    let time = 0;
+    let charge = 0;
+    let current = 0;
+    let isRunning = false;
+    let isSwitchClosed = false;
+    let animationFrameId = null;
+    let chargeHistory = []; // 用于绘制图表
+    const timeStep = 0.016; // 模拟时间步长 (s)，约等于 1/60
+    const maxTime = 5 * tau; // 图表显示的最大时间
+
+    // --- 绘图坐标 ---
+    const circuitW = circuitCanvas.width;
+    const circuitH = circuitCanvas.height;
+    const graphW = graphCanvas.width;
+    const graphH = graphCanvas.height;
+    const graphPadding = 30;
+
+    // --- 电路元件位置 ---
+    const batteryPos = { x: 50, y: 150, w: 40, h: 80 };
+    const switchPos = { x: 150, y: 50, gap: 15 };
+    const resistorPos = { x: 250, y: 40, w: 60, h: 20 };
+    const capacitorPos = { x: 350, y: 150, w: 15, h: 80 };
+
+    // --- 电子和电流动画参数 ---
+    const electronSpeedFactor = 50;
+    const numElectrons = 20;
+    let electrons = [];
+
+    // --- 导线路径点常量 ---
+    const batNegTop = { x: batteryPos.x + batteryPos.w / 2, y: batteryPos.y };
+    const batPosBottom = { x: batteryPos.x + batteryPos.w / 2, y: batteryPos.y + batteryPos.h };
+    const switchLevelY = switchPos.y;
+    const switchLeftTerm = { x: switchPos.x - switchPos.gap / 2, y: switchLevelY };
+    const switchRightTerm = { x: switchPos.x + switchPos.gap / 2, y: switchLevelY };
+    const resistorWireLevelY = resistorPos.y + resistorPos.h / 2;
+    const resistorStart = { x: resistorPos.x, y: resistorWireLevelY };
+    const resistorEnd = { x: resistorPos.x + resistorPos.w, y: resistorWireLevelY };
+    const capLeftPlateTop = { x: capacitorPos.x - capacitorPos.w / 2, y: capacitorPos.y };
+    const capLeftPlateBottom = { x: capacitorPos.x - capacitorPos.w / 2, y: capacitorPos.y + capacitorPos.h };
+    const capRightPlateTop = { x: capacitorPos.x + capacitorPos.w / 2, y: capacitorPos.y };
+    const capRightPlateBottom = { x: capacitorPos.x + capacitorPos.w / 2, y: capacitorPos.y + capacitorPos.h };
+    const wireCornerTopRight = { x: capLeftPlateTop.x, y: resistorWireLevelY };
+    const wireCornerBottomRight = { x: capRightPlateBottom.x, y: circuitH - 50};
+    const bottomWireY = circuitH - 50;
+    const wireCornerBottomLeft = { x: batPosBottom.x, y: bottomWireY };
+
+    // 电子流动路径
+    const electronWireSegments = [
+        { x1: batNegTop.x, y1: batNegTop.y, x2: batNegTop.x, y2: switchLevelY },
+        { x1: batNegTop.x, y1: switchLevelY, x2: switchLeftTerm.x, y2: switchLeftTerm.y },
+        { x1: switchRightTerm.x, y1: switchRightTerm.y, x2: resistorStart.x, y2: resistorStart.y },
+        { x1: resistorEnd.x, y1: resistorEnd.y, x2: wireCornerTopRight.x, y2: wireCornerTopRight.y },
+        { x1: wireCornerTopRight.x, y1: wireCornerTopRight.y, x2: capLeftPlateTop.x, y2: capLeftPlateTop.y },
+        { x1: capRightPlateBottom.x, y1: capRightPlateBottom.y, x2: wireCornerBottomRight.x, y2: wireCornerBottomRight.y },
+        { x1: wireCornerBottomRight.x, y1: wireCornerBottomRight.y, x2: wireCornerBottomLeft.x, y2: wireCornerBottomLeft.y },
+        { x1: wireCornerBottomLeft.x, y1: wireCornerBottomLeft.y, x2: batPosBottom.x, y2: batPosBottom.y },
+    ];
+    const totalElectronWireLength = electronWireSegments.reduce((sum, seg) => {
+        return sum + Math.sqrt(Math.pow(seg.x2 - seg.x1, 2) + Math.pow(seg.y2 - seg.y1, 2));
+    }, 0);
+
+    // --- 绘图函数 ---
+
+    function drawBattery() {
+        const ctx = circuitCtx;
+        const x = batteryPos.x;
+        const y = batteryPos.y;
+        const w = batteryPos.w;
+        const h = batteryPos.h;
+        const plateH = h / 4;
+
+        // 极板
+        for (let i = 0; i < 4; i++) {
+            const plateY = y + i * plateH + plateH / 2;
+            const plateW = (i % 2 === 0) ? w * 0.6 : w * 0.3;
+            const plateX = x + (w - plateW) / 2;
+            ctx.beginPath();
+            ctx.moveTo(plateX, plateY);
+            ctx.lineTo(plateX + plateW, plateY);
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = 'black';
+            ctx.stroke();
+        }
+
+        // 正负极标签
+        ctx.fillStyle = 'black';
+        ctx.font = '16px Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText('+', x + w / 2, y + h + 15); // 正极在下
+        ctx.fillText('-', x + w / 2, y - 5);      // 负极在上
+        // *** 修改电源标签 ***
+        ctx.fillText('E', x - 15, y + h / 2); // Changed 'V' to 'E'
+    }
+
+    function drawSwitch() {
+        const ctx = circuitCtx;
+        const x = switchPos.x;
+        const y = switchPos.y;
+        const gap = switchPos.gap;
+        const armLength = 20;
+
+        // 固定点
+        ctx.fillStyle = 'black';
+        ctx.beginPath();
+        ctx.arc(switchLeftTerm.x, switchLeftTerm.y, 3, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(switchRightTerm.x, switchRightTerm.y, 3, 0, 2 * Math.PI);
+        ctx.fill();
+
+        // 开关臂
+        ctx.beginPath();
+        ctx.moveTo(switchLeftTerm.x, switchLeftTerm.y);
+        if (isSwitchClosed) {
+            ctx.lineTo(switchRightTerm.x, switchRightTerm.y); // 闭合状态
+        } else {
+            ctx.lineTo(switchLeftTerm.x + armLength * Math.cos(-Math.PI / 4), switchLeftTerm.y + armLength * Math.sin(-Math.PI / 4)); // 打开状态
+        }
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = 'black';
+        ctx.stroke();
+         ctx.fillStyle = 'black';
+        ctx.font = '14px Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText('S', x, y - 10);
+    }
+
+    function drawResistor() {
+        const ctx = circuitCtx;
+        const x = resistorPos.x;
+        const y = resistorPos.y;
+        const w = resistorPos.w;
+        const h = resistorPos.h;
+
+        // Draw the rectangle
+        ctx.beginPath();
+        ctx.rect(x, y, w, h);
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'black';
+        ctx.stroke();
+
+        // Draw connecting lines to the center of the short sides
+        const wireY = y + h / 2;
+        ctx.beginPath();
+        ctx.moveTo(resistorStart.x - 10, wireY);
+        ctx.lineTo(resistorStart.x, wireY);
+        ctx.moveTo(resistorEnd.x, wireY);
+        ctx.lineTo(resistorEnd.x + 10, wireY);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'gray';
+        ctx.stroke();
+
+        // Label
+        ctx.fillStyle = 'black';
+        ctx.font = '14px Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText('R', x + w / 2, y - 5);
+    }
+
+    function drawCapacitor() {
+        const ctx = circuitCtx;
+        const x = capacitorPos.x;
+        const y = capacitorPos.y;
+        const w = capacitorPos.w;
+        const h = capacitorPos.h;
+
+        // 左极板
+        ctx.beginPath();
+        ctx.moveTo(capLeftPlateTop.x, capLeftPlateTop.y);
+        ctx.lineTo(capLeftPlateBottom.x, capLeftPlateBottom.y);
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'black';
+        ctx.stroke();
+
+        // 右极板
+        ctx.beginPath();
+        ctx.moveTo(capRightPlateTop.x, capRightPlateTop.y);
+        ctx.lineTo(capRightPlateBottom.x, capRightPlateBottom.y);
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'black';
+        ctx.stroke();
+
+         ctx.fillStyle = 'black';
+        ctx.font = '14px Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText('C', x + w + 10, y + h / 2);
+
+        // 绘制电荷
+        const numChargesToShow = Math.floor(Math.abs(charge / Q_max) * 10);
+        ctx.font = 'bold 18px Arial';
+        // 负极板 (左侧)
+        ctx.fillStyle = 'blue';
+        ctx.textAlign = 'center';
+        for (let i = 0; i < numChargesToShow; i++) {
+            ctx.fillText('-', capLeftPlateTop.x - 8, y + (i + 1) * h / 11);
+        }
+        // 正极板 (右侧)
+        ctx.fillStyle = 'red';
+        ctx.textAlign = 'center';
+        for (let i = 0; i < numChargesToShow; i++) {
+            ctx.fillText('+', capRightPlateTop.x + 8, y + (i + 1) * h / 11);
+        }
+    }
+
+    function drawWires() {
+        const ctx = circuitCtx;
+        ctx.beginPath();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'gray';
+
+        // Top wire segments
+        ctx.moveTo(batNegTop.x, batNegTop.y);
+        ctx.lineTo(batNegTop.x, switchLevelY);
+        ctx.lineTo(switchLeftTerm.x, switchLevelY);
+
+        if (isSwitchClosed) {
+             ctx.moveTo(switchRightTerm.x, switchLevelY);
+        } else {
+             ctx.moveTo(switchRightTerm.x, switchLevelY);
+        }
+        ctx.lineTo(resistorStart.x, resistorStart.y);
+
+        // From resistor end to capacitor corner
+        ctx.moveTo(resistorEnd.x, resistorEnd.y);
+        ctx.lineTo(wireCornerTopRight.x, wireCornerTopRight.y);
+        ctx.lineTo(capLeftPlateTop.x, capLeftPlateTop.y);
+
+        // Bottom wire segments
+        ctx.moveTo(capRightPlateBottom.x, capRightPlateBottom.y);
+        ctx.lineTo(wireCornerBottomRight.x, wireCornerBottomRight.y);
+        ctx.lineTo(wireCornerBottomLeft.x, wireCornerBottomLeft.y);
+        ctx.lineTo(batPosBottom.x, batPosBottom.y);
+        ctx.stroke();
+    }
+
+
+    function initializeElectrons() {
+        electrons = [];
+        let accumulatedLength = 0;
+        for (let i = 0; i < numElectrons; i++) {
+            const targetLength = (i / numElectrons) * totalElectronWireLength;
+            let currentLength = 0;
+            for (let j = 0; j < electronWireSegments.length; j++) {
+                const seg = electronWireSegments[j];
+                const segLen = Math.sqrt(Math.pow(seg.x2 - seg.x1, 2) + Math.pow(seg.y2 - seg.y1, 2));
+                 if (segLen === 0) continue;
+
+                if (currentLength + segLen >= targetLength) {
+                    const fraction = (targetLength - currentLength) / segLen;
+                    const x = seg.x1 + fraction * (seg.x2 - seg.x1);
+                    const y = seg.y1 + fraction * (seg.y2 - seg.y1);
+                    electrons.push({ x: x, y: y, segmentIndex: j, segmentFraction: fraction, distanceTravelled: targetLength });
+                    break;
+                }
+                currentLength += segLen;
+            }
+        }
+    }
+
+
+    function moveElectrons(dt) {
+        if (!isSwitchClosed || !isRunning) return;
+
+        const speed = electronSpeedFactor * current / I_max;
+        const distanceToMove = speed * dt * 50;
+
+        electrons.forEach(e => {
+            e.distanceTravelled += distanceToMove;
+            e.distanceTravelled %= totalElectronWireLength;
+
+            let accumulatedLength = 0;
+            for (let j = 0; j < electronWireSegments.length; j++) {
+                const seg = electronWireSegments[j];
+                const segLen = Math.sqrt(Math.pow(seg.x2 - seg.x1, 2) + Math.pow(seg.y2 - seg.y1, 2));
+                 if (segLen === 0) continue;
+
+                 if (accumulatedLength + segLen >= e.distanceTravelled) {
+                     e.segmentIndex = j;
+                     e.segmentFraction = segLen > 0 ? (e.distanceTravelled - accumulatedLength) / segLen : 0;
+                     e.x = seg.x1 + e.segmentFraction * (seg.x2 - seg.x1);
+                     e.y = seg.y1 + e.segmentFraction * (seg.y2 - seg.y1);
+                     break;
+                 }
+                 accumulatedLength += segLen;
+            }
+        });
+    }
+
+
+    function drawElectrons() {
+        if (!isSwitchClosed || !isRunning) return;
+        const ctx = circuitCtx;
+        ctx.fillStyle = 'blue';
+        electrons.forEach(e => {
+            const isInResistor = e.x > resistorPos.x && e.x < resistorPos.x + resistorPos.w && e.y > resistorPos.y && e.y < resistorPos.y + resistorPos.h;
+            if (!isInResistor) {
+                 ctx.beginPath();
+                 ctx.arc(e.x, e.y, 3, 0, 2 * Math.PI);
+                 ctx.fill();
+            }
+        });
+    }
+
+     function drawCurrentArrows() {
+        if (!isSwitchClosed || !isRunning || current < I_max * 0.01) return;
+
+        const ctx = circuitCtx;
+        ctx.strokeStyle = 'red';
+        ctx.fillStyle = 'red';
+        ctx.lineWidth = 1;
+
+        const arrowSize = 6;
+        const arrowSpacing = 60;
+
+        let currentDistance = 0;
+        let arrowCounter = 0;
+
+        // Conventional Current Path
+         const conventionalCurrentSegments = [
+            { x1: batPosBottom.x, y1: batPosBottom.y, x2: wireCornerBottomLeft.x, y2: wireCornerBottomLeft.y },
+            { x1: wireCornerBottomLeft.x, y1: wireCornerBottomLeft.y, x2: wireCornerBottomRight.x, y2: wireCornerBottomRight.y },
+            { x1: wireCornerBottomRight.x, y1: wireCornerBottomRight.y, x2: capRightPlateBottom.x, y2: capRightPlateBottom.y },
+            { x1: capLeftPlateTop.x, y1: capLeftPlateTop.y, x2: wireCornerTopRight.x, y2: wireCornerTopRight.y },
+            { x1: wireCornerTopRight.x, y1: wireCornerTopRight.y, x2: resistorEnd.x, y2: resistorEnd.y },
+            { x1: resistorStart.x, y1: resistorStart.y, x2: switchRightTerm.x, y2: switchRightTerm.y },
+            { x1: switchLeftTerm.x, y1: switchLeftTerm.y, x2: batNegTop.x, y2: switchLevelY },
+            { x1: batNegTop.x, y1: switchLevelY, x2: batNegTop.x, y2: batNegTop.y },
+        ];
+
+
+        conventionalCurrentSegments.forEach(seg => {
+            const dx = seg.x2 - seg.x1;
+            const dy = seg.y2 - seg.y1;
+            const segLen = Math.sqrt(dx * dx + dy * dy);
+            if (segLen < 1) return;
+
+            const angle = Math.atan2(dy, dx);
+
+            let distOnSeg = arrowSpacing - (currentDistance % arrowSpacing);
+             if (distOnSeg < arrowSize * 2) distOnSeg += arrowSpacing;
+
+            while (distOnSeg <= segLen) {
+                const x = seg.x1 + (distOnSeg / segLen) * dx;
+                const y = seg.y1 + (distOnSeg / segLen) * dy;
+                const isInResistor = x > resistorPos.x && x < resistorPos.x + resistorPos.w && y > resistorPos.y && y < resistorPos.y + resistorPos.h;
+
+                if (!isInResistor) {
+                    ctx.beginPath();
+                    ctx.moveTo(x, y);
+                    ctx.lineTo(x - arrowSize * Math.cos(angle - Math.PI / 6), y - arrowSize * Math.sin(angle - Math.PI / 6));
+                    ctx.moveTo(x, y);
+                    ctx.lineTo(x - arrowSize * Math.cos(angle + Math.PI / 6), y - arrowSize * Math.sin(angle + Math.PI / 6));
+                    ctx.stroke();
+                }
+
+                distOnSeg += arrowSpacing;
+                 arrowCounter++;
+            }
+            currentDistance += segLen;
+        });
+    }
+
+
+    function drawCircuit() {
+        circuitCtx.clearRect(0, 0, circuitW, circuitH);
+        drawWires();
+        drawBattery();
+        drawSwitch();
+        drawResistor();
+        drawCapacitor();
+        if (isSwitchClosed && isRunning) {
+             drawElectrons();
+             drawCurrentArrows();
+        }
+    }
+
+    function drawGraph() {
+        graphCtx.clearRect(0, 0, graphW, graphH);
+
+        // --- Axes ---
+        graphCtx.beginPath();
+        graphCtx.strokeStyle = 'black';
+        graphCtx.lineWidth = 1;
+        graphCtx.moveTo(graphPadding, graphPadding);
+        graphCtx.lineTo(graphPadding, graphH - graphPadding);
+        graphCtx.lineTo(graphW - graphPadding, graphH - graphPadding);
+        graphCtx.stroke();
+
+        // --- Labels ---
+        graphCtx.fillStyle = 'black';
+        graphCtx.font = '12px Arial';
+        graphCtx.textAlign = 'center';
+        graphCtx.fillText('Time (s)', graphW / 2, graphH - graphPadding / 3);
+        graphCtx.save();
+        graphCtx.translate(graphPadding / 2, graphH / 2);
+        graphCtx.rotate(-Math.PI / 2);
+        graphCtx.fillText('Charge (C)', 0, 0);
+        graphCtx.restore();
+
+        // --- Ticks and Values ---
+        const timeScale = (graphW - 2 * graphPadding) / maxTime;
+        const timeTickInterval = Math.max(0.5, tau);
+        for (let tTick = 0; tTick <= maxTime; tTick += timeTickInterval) {
+             const x = graphPadding + tTick * timeScale;
+            graphCtx.moveTo(x, graphH - graphPadding);
+            graphCtx.lineTo(x, graphH - graphPadding + 5);
+            graphCtx.stroke();
+            graphCtx.fillText(tTick.toFixed(1), x, graphH - graphPadding + 15);
+        }
+         if (maxTime % timeTickInterval !== 0) {
+            const x = graphPadding + maxTime * timeScale;
+             if(x <= graphW - graphPadding + 1){
+                graphCtx.moveTo(x, graphH - graphPadding);
+                graphCtx.lineTo(x, graphH - graphPadding + 5);
+                graphCtx.stroke();
+                graphCtx.fillText(maxTime.toFixed(1), x, graphH - graphPadding + 15);
+             }
+         }
+
+        const chargeScale = (graphH - 2 * graphPadding) / Q_max;
+        const numYTicks = 5;
+        for (let i = 0; i <= numYTicks; i++) {
+            const qTick = (i / numYTicks) * Q_max;
+            const y = graphH - graphPadding - qTick * chargeScale;
+            graphCtx.moveTo(graphPadding, y);
+            graphCtx.lineTo(graphPadding - 5, y);
+            graphCtx.stroke();
+            graphCtx.textAlign = 'right';
+            graphCtx.fillText(qTick.toFixed(2), graphPadding - 8, y + 3);
+        }
+         graphCtx.textAlign = 'center';
+
+        // --- Plot Data ---
+        graphCtx.beginPath();
+        graphCtx.strokeStyle = 'blue';
+        graphCtx.lineWidth = 2;
+        let lastGraphX = -1;
+        chargeHistory.forEach((point, index) => {
+            const x = graphPadding + point.t * timeScale;
+             if (x > lastGraphX && x <= graphW - graphPadding + 1) {
+                 const y = graphH - graphPadding - point.q * chargeScale;
+                 if (index === 0 || lastGraphX < 0) {
+                    graphCtx.moveTo(x, y);
+                 } else {
+                    graphCtx.lineTo(x, y);
+                 }
+                 lastGraphX = x;
+             }
+        });
+        graphCtx.stroke();
+
+        // Draw current point marker
+        if (chargeHistory.length > 0) {
+            const lastPoint = chargeHistory[chargeHistory.length - 1];
+             const x = graphPadding + lastPoint.t * timeScale;
+            const y = graphH - graphPadding - lastPoint.q * chargeScale;
+             if (x >= graphPadding && x <= graphW - graphPadding) {
+                graphCtx.fillStyle = 'red';
+                graphCtx.beginPath();
+                graphCtx.arc(x, y, 4, 0, 2 * Math.PI);
+                graphCtx.fill();
+             }
+        }
+    }
+
+    // --- Simulation Logic ---
+    function update(dt) {
+        if (!isRunning || !isSwitchClosed) return;
+
+        dt = Math.min(dt, 0.1);
+        time += dt;
+
+        // Use E for calculations
+        charge = Q_max * (1 - Math.exp(-time / tau));
+        current = I_max * Math.exp(-time / tau);
+
+        if (charge >= 0.999 * Q_max) {
+            charge = Q_max;
+            current = 0;
+        }
+
+        if(time <= maxTime) {
+            chargeHistory.push({ t: time, q: charge });
+        } else if (chargeHistory.length > 0 && chargeHistory[chargeHistory.length-1].t < maxTime) {
+            const qAtMaxTime = Q_max * (1 - Math.exp(-maxTime / tau));
+            chargeHistory.push({ t: maxTime, q: qAtMaxTime });
+            time = maxTime;
+            if (charge >= 0.999 * Q_max) pauseSimulation();
+        }
+
+        timeDisplay.textContent = time.toFixed(2);
+        chargeDisplay.textContent = charge.toFixed(2);
+        currentDisplay.textContent = current.toFixed(2);
+        moveElectrons(dt);
+    }
+
+    // --- Animation Loop ---
+    let lastTimestamp = 0;
+    function gameLoop(timestamp) {
+        if (!isRunning) return;
+        const deltaTime = (timestamp - lastTimestamp) / 1000 || 0;
+        lastTimestamp = timestamp;
+        update(deltaTime);
+        drawCircuit();
+        drawGraph();
+        animationFrameId = requestAnimationFrame(gameLoop);
+    }
+
+    // --- Control Functions ---
+    function startSimulation() {
+        if (isRunning && isSwitchClosed) return;
+
+         if (!isSwitchClosed) {
+             isSwitchClosed = true;
+             time = 0;
+             charge = 0;
+             current = I_max; // Use I_max calculated with E
+             chargeHistory = [{ t: 0, q: 0 }];
+             initializeElectrons();
+             timeDisplay.textContent = time.toFixed(2);
+             chargeDisplay.textContent = charge.toFixed(2);
+             currentDisplay.textContent = current.toFixed(2);
+         }
+
+        isRunning = true;
+        startButton.disabled = true;
+        pauseButton.disabled = false;
+        resetButton.disabled = false;
+        lastTimestamp = performance.now();
+        if (animationFrameId === null) {
+            gameLoop(lastTimestamp);
+        }
+    }
+
+    function pauseSimulation() {
+        if (!isRunning) return;
+        isRunning = false;
+        startButton.disabled = false;
+        pauseButton.disabled = true;
+         if (animationFrameId) {
+            cancelAnimationFrame(animationFrameId);
+            animationFrameId = null;
+         }
+    }
+
+    function resetSimulation() {
+        pauseSimulation();
+        isSwitchClosed = false;
+        time = 0;
+        charge = 0;
+        current = 0;
+        chargeHistory = [];
+        electrons = [];
+
+        timeDisplay.textContent = time.toFixed(2);
+        chargeDisplay.textContent = charge.toFixed(2);
+        currentDisplay.textContent = current.toFixed(2);
+
+        startButton.disabled = false;
+        pauseButton.disabled = true;
+        resetButton.disabled = false;
+
+        drawCircuit();
+        drawGraph();
+    }
+
+    // --- Event Listeners ---
+    startButton.addEventListener('click', startSimulation);
+    pauseButton.addEventListener('click', pauseSimulation);
+    resetButton.addEventListener('click', resetSimulation);
+
+    // --- Initial Setup ---
+    // Update info text as well
+    document.querySelector('#info p:nth-child(1)').textContent = `电路参数: 电源电动势 E = ${E}V, 电阻 R = ${R}Ω, 电容 C = ${C*1000}mF (${C}F)`;
+    resetSimulation();
+
+</script>
+
+</body>
+</html>
